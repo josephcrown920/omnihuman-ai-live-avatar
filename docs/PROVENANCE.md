@@ -67,4 +67,12 @@ Do not use integrity refresh to conceal unexpected changes. New skills require
 explicit catalog classification, lock provenance and one README table row.
 Do not reinstall global skills or auto-upgrade the pinned renderer.
 
+`initialize_catalog.py` is only for a new extraction with no catalog, lock or
+integrity file. It refuses existing files and symlinks, including files created
+after preflight. Each file is published atomically without replacement; the
+three-file set is not one transaction. If initialization fails midway, inspect
+the error and any completed files before retrying. Do not delete another
+author's files or rerun with replacement to bypass the conflict. Existing
+workspaces use reviewed `sync_catalog.py` updates instead.
+
 See [third-party notices](../THIRD_PARTY_NOTICES.md) for licensing boundaries.

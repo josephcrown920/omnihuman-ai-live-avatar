@@ -67,14 +67,17 @@ def desired_outputs(root: Path, refresh_integrity: bool) -> dict[Path, str]:
     return outputs
 
 
-def write_atomic(path: Path, content: str) -> None:
+def write_atomic(path: Path, content: str, *, overwrite: bool = True) -> None:
     descriptor, filename = tempfile.mkstemp(prefix=".catalog-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "w") as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(filename, path)
+        if overwrite:
+            os.replace(filename, path)
+        else:
+            os.link(filename, path)
     finally:
         Path(filename).unlink(missing_ok=True)
 

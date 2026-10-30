@@ -21,7 +21,7 @@ def initial_outputs(root: Path) -> dict[Path, str]:
     lock_path = root / "skills-lock.json"
     integrity_path = root / ".agents/catalog/integrity.json"
     for path in (catalog_path, lock_path, integrity_path):
-        if path.exists():
+        if path.exists() or path.is_symlink():
             raise ValueError(f"{path.name} already exists; use reviewed sync_catalog updates")
     report = json.loads((root / ".agents/catalog/source-runtime.json").read_text())
     copied = {
@@ -93,7 +93,7 @@ def main() -> int:
         outputs = initial_outputs(root)
         if args.write:
             for path, content in outputs.items():
-                write_atomic(path, content)
+                write_atomic(path, content, overwrite=False)
         print(json.dumps({
             "mode": "write" if args.write else "preview",
             "outputs": [str(path.relative_to(root)) for path in outputs],

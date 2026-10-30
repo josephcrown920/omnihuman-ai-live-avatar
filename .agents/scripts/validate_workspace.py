@@ -192,6 +192,12 @@ def omitted_skill_findings(
     if not omitted_path.is_file():
         return []
     omitted = json.loads(omitted_path.read_text())["omitted"]
+    if not isinstance(omitted, list) or any(
+        not isinstance(name, str) or not name.strip() for name in omitted
+    ):
+        raise ValueError("Omitted skills must be a list of nonempty names")
+    if not omitted:
+        return []
     pattern = re.compile(
         r"(?<![\w-])(" + "|".join(re.escape(name) for name in omitted) + r")(?![\w-])"
     )
@@ -274,9 +280,9 @@ def validate_workspace(
                     f"{name} must appear in exactly one skill row",
                 )
             )
-        if (
-            catalog.get(name, {}).get("description")
-            != metadata.get("description", "").strip()
+        description = metadata.get("description")
+        if isinstance(description, str) and (
+            catalog.get(name, {}).get("description") != description.strip()
         ):
             findings.append(
                 Finding(

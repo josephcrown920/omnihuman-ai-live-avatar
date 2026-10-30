@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / ".agents/scripts"))
@@ -90,6 +91,31 @@ class RuntimeResourceTests(unittest.TestCase):
         self.report["preserve_bytes"].append(".agents/contracts/missing.json")
         self.save()
         self.assertIn("runtime.provenance", self.codes())
+
+    def test_invalid_source_repository_types_return_findings(self):
+        for value in (None, 42, [], {}, True):
+            with self.subTest(value=value):
+                self.report["source_repository"] = value
+                self.save()
+                self.assertIn("runtime.provenance", self.codes())
+
+    def test_empty_source_paths_are_rejected(self):
+        for value in ("", ".", "./"):
+            with self.subTest(value=value):
+                self.report["files"][self.relative]["source_path"] = value
+                self.save()
+                self.assertIn("runtime.provenance", self.codes())
+
+    def test_unreadable_preserved_resource_returns_a_finding(self):
+        original = Path.read_bytes
+
+        def read_bytes(path):
+            if path == self.resource:
+                raise PermissionError("Fixture resource cannot be read")
+            return original(path)
+
+        with patch.object(Path, "read_bytes", read_bytes):
+            self.assertIn("runtime.readable", self.codes())
 
     def test_new_local_runtime_dependency_is_required_and_portable(self):
         self.report["local_resources"] = [".agents/scripts/new-runtime.py"]

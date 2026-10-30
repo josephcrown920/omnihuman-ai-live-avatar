@@ -2935,7 +2935,9 @@
     "tests/test_performance_direction.py": "Remove cinema text-only test nodes; retain runtime tests.",
     "tests/test_production_capabilities.py": "Remove cinema text-only test nodes; retain runtime tests.",
     "tests/test_review_modes.py": "Remove cinema text-only test nodes; retain runtime tests.",
-    ".agents/scripts/validate_workspace.py": "Add resource closure validation; Markdown link and rule-owner checks remain unchanged.",
+    ".agents/scripts/validate_workspace.py": "Add resource closure validation; reject malformed metadata without attribute errors and handle empty omission lists. Markdown link and rule-owner checks remain unchanged.",
+    ".agents/scripts/sync_catalog.py": "Add exclusive atomic publication for one-time initialization while preserving replacement semantics for explicit synchronization.",
+    "tests/test_workspace_validation.py": "Add regression coverage for malformed description metadata and empty or invalid omission lists.",
     ".agents/skills/hyperframes-animation/scripts/package-loader.mjs": "Resolve the extracted runtime's explicit HyperFrames pin before upstream package manifests; reject malformed local version manifests.",
     ".agents/skills/hyperframes-creative/scripts/package-loader.mjs": "Resolve the extracted runtime's explicit HyperFrames pin before upstream package manifests; reject malformed local version manifests.",
     ".agents/skills/hyperframes-animation/scripts/package-loader.test.mjs": "Test local version manifests, invalid values, and malformed JSON."

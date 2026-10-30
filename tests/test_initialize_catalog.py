@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -85,6 +87,55 @@ class InitializeCatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already exists"):
             initialize_catalog.initial_outputs(self.root)
         self.assertEqual(path.read_text(), "parent work")
+
+    def test_dangling_catalog_symlink_is_not_replaced(self):
+        path = self.catalog_dir / "skills.json"
+        path.symlink_to("unavailable.json")
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            initialize_catalog.initial_outputs(self.root)
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(path.readlink(), Path("unavailable.json"))
+
+    def test_cli_preserves_file_created_after_preflight(self):
+        path = self.catalog_dir / "skills.json"
+        outputs = initialize_catalog.initial_outputs(self.root)
+        path.write_text("concurrent author")
+        with (
+            patch.object(initialize_catalog, "initial_outputs", return_value=outputs),
+            patch.object(sys, "argv", ["initialize_catalog", "--root", str(self.root), "--write"]),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            status = initialize_catalog.main()
+        self.assertEqual(status, 1, output.getvalue())
+        self.assertIn("error", json.loads(output.getvalue()))
+        self.assertEqual(path.read_text(), "concurrent author")
+        self.assertFalse((self.root / "skills-lock.json").exists())
+        self.assertEqual(list(self.catalog_dir.glob(".catalog-*")), [])
+
+    def test_atomic_writer_can_replace_when_explicitly_requested(self):
+        path = self.catalog_dir / "skills.json"
+        path.write_text("old")
+        initialize_catalog.write_atomic(path, "new", overwrite=True)
+        self.assertEqual(path.read_text(), "new")
+        self.assertEqual(list(self.catalog_dir.glob(".catalog-*")), [])
+
+    def test_exclusive_atomic_writer_preserves_symlinks_and_their_targets(self):
+        path = self.catalog_dir / "skills.json"
+        target = self.catalog_dir / "other.json"
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                if existing:
+                    target.write_text("other author")
+                path.symlink_to(target.name)
+                with self.assertRaises(FileExistsError):
+                    initialize_catalog.write_atomic(path, "new", overwrite=False)
+                self.assertTrue(path.is_symlink())
+                if existing:
+                    self.assertEqual(target.read_text(), "other author")
+                else:
+                    self.assertFalse(target.exists())
+                path.unlink()
+                self.assertEqual(list(self.catalog_dir.glob(".catalog-*")), [])
 
     def test_upstream_github_hash_is_not_replaced_with_overlay_hash(self):
         record = self.report["upstream_metadata"]["skills-lock.json"]["skills"]["example"]

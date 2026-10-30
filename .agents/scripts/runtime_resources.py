@@ -29,7 +29,10 @@ def load_provenance(root: Path) -> dict[str, Any]:
     report = json.loads(relative_path(root, PROVENANCE_PATH).read_text())
     if not isinstance(report, dict) or report.get("schema_version") != 1:
         raise ValueError("Expected source-runtime provenance version 1")
-    source = urlparse(report["source_repository"])
+    repository = report["source_repository"]
+    if not isinstance(repository, str):
+        raise TypeError("Source repository URL must be a string")
+    source = urlparse(repository)
     if source.scheme != "https" or not source.hostname or source.username or source.password:
         raise ValueError("Source must be a public HTTPS repository URL without credentials")
     if source.query or source.fragment:
@@ -45,7 +48,7 @@ def load_provenance(root: Path) -> dict[str, Any]:
         if not re.fullmatch(r"[0-9a-f]{64}", record["source_sha256"]):
             raise ValueError(f"Invalid source hash: {relative}")
         source_path = Path(record["source_path"])
-        if source_path.is_absolute() or ".." in source_path.parts:
+        if source_path.is_absolute() or ".." in source_path.parts or not source_path.parts:
             raise ValueError(f"Invalid source path: {relative}")
     aliases = report["aliases"]
     if not isinstance(aliases, dict) or not all(
@@ -80,7 +83,11 @@ def validate_runtime_resources(root: Path, portable_files: set[str]) -> list[Fin
         if not path.is_file():
             findings.append(Finding("runtime.exists", relative, "Required runtime resource missing"))
         elif relative in report["preserve_bytes"]:
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            try:
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            except OSError as error:
+                findings.append(Finding("runtime.readable", relative, str(error)))
+                continue
             if digest != report["files"][relative]["source_sha256"]:
                 findings.append(Finding(
                     "runtime.compatibility_hash", relative,

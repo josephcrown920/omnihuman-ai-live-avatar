@@ -45,6 +45,18 @@ production state under ignored `projects/<id>/`. Skills are canonical in
 `.agents/skills`; `.trae/skills` and `.claude/skills` are relative aliases.
 No global skill installation is required.
 
+## Documentation
+
+| Guide | Read It For |
+| --- | --- |
+| [Workspace rules](AGENTS.md) | Agent routing, approval boundaries and safe maintenance. |
+| [Production brief](examples/avatar-brief.md) | Required creative choices, rights, product facts and delivery requirements. |
+| [Avatar production contract](.agents/contracts/avatar-production.md) | The complete production lifecycle, input bindings and task recovery. |
+| [Capability notes](docs/CAPABILITIES.md) | Observed model limits and capabilities to verify before submission. |
+| [Verification and troubleshooting](docs/VERIFICATION.md) | Tests, runtime prerequisites and validation failure recovery. |
+| [Provenance and maintenance](docs/PROVENANCE.md) | Imported code, compatibility boundaries and catalog updates. |
+| [Third-party notices](THIRD_PARTY_NOTICES.md) | Licensing and redistribution boundaries. |
+
 ## Studio Commands
 
 Once the project brief and approved delivery choices exist, initialize and
