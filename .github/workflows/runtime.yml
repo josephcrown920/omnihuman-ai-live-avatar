@@ -1,0 +1,51 @@
+name: Runtime
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install media runtime
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install locked Python dependencies
+        run: uv sync --locked
+      - name: Audit Python dependencies
+        run: uv run pip-audit
+      - name: Validate resource closure and workspace
+        run: |
+          uv run python .agents/scripts/runtime_resources.py
+          uv run python .agents/scripts/validate_workspace.py --offline
+      - name: Run runtime tests
+        env:
+          DELIVERABLES_MEDIA_SMOKE: "1"
+          STUDIO_SMOKE: "1"
+        run: uv run python -m unittest discover -s tests -v
+      - name: Run vendored JavaScript tests
+        run: node --test .agents/skills/hyperframes*/scripts/*.test.mjs
+      - name: Lint Python
+        run: uv run ruff check .agents/scripts tests .agents/skills/scene-board-sheet/scripts .agents/skills/subtitle-sidecars/scripts .agents/skills/microdrama-subtitles/scripts .agents/skills/avatar-audio-conform/scripts
+      - name: Type check Python
+        run: |
+          uv run mypy .agents/scripts .agents/skills/scene-board-sheet/scripts
+          uv run mypy .agents/skills/subtitle-sidecars/scripts
+          uv run mypy .agents/skills/microdrama-subtitles/scripts
+          uv run mypy .agents/skills/avatar-audio-conform/scripts
+      - name: Compile Python
+        run: uv run python -m compileall -q .agents/scripts .agents/skills/scene-board-sheet/scripts .agents/skills/subtitle-sidecars/scripts .agents/skills/microdrama-subtitles/scripts .agents/skills/avatar-audio-conform/scripts
+      - name: Check whitespace
+        run: git diff --check

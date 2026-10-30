@@ -1,0 +1,1322 @@
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib
+import json
+import re
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema.exceptions import SchemaError
+from jsonschema.protocols import Validator
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
+
+SCHEMA_ROOT = Path(__file__).resolve().parents[1] / "contracts/schemas"
+BOARD_DIRECTORY = re.compile(r"(?:^|/)scenes/scene-\d{2,}/board/", re.IGNORECASE)
+BOARD_FILE = re.compile(
+    r"^s\d{2,}_(?:"
+    r"sh\d{3}_p\d{3}_t\d{2}_v\d{2}\.(?:png|jpe?g|webp)"
+    r"|sh\d{3}_board_t\d{2}_v\d{2}\.(?:png|jpe?g|webp)"
+    r"|kf\d{2}_board(?:_t\d{2})?_v\d{2}\.(?:png|jpe?g|webp)"
+    r"|sheet_pg\d{2}_v\d{2}\.[a-z0-9]+"
+    r"|overview_v\d{2}\.[a-z0-9]+"
+    r"|animatic_v\d{2}\.[a-z0-9]+"
+    r")$",
+    re.IGNORECASE,
+)
+BOARD_EXEMPT_MODEL = re.compile(r"(?:^|-)seedream(?:-|$)")
+SEEDANCE_25_MODEL = re.compile(r"(?:^|-)seedance-2-5(?:-|$)")
+
+
+def is_board_artifact(path: str) -> bool:
+    normalized = path.replace("\\", "/")
+    return bool(
+        BOARD_DIRECTORY.search(normalized)
+        or BOARD_FILE.match(normalized.rsplit("/", 1)[-1])
+    )
+
+
+def board_guard_applies(model: str, allow_board_references: bool) -> bool:
+    name = model.lower()
+    exempt = bool(BOARD_EXEMPT_MODEL.search(name)) and "seedance" not in name
+    return not allow_board_references and not exempt
+
+
+@dataclass(frozen=True)
+class Finding:
+    rule_id: str
+    message: str
+    path: str = ""
+    severity: str = "error"
+    line: int = 0
+
+
+@dataclass(frozen=True)
+class RecoveryDecision:
+    action: str
+    task_id: str | None = None
+    reason: str = ""
+
+
+def contained_path(root: Path, value: str) -> Path:
+    if (
+        not isinstance(value, str)
+        or not value
+        or Path(value).is_absolute()
+        or ".." in Path(value).parts
+    ):
+        raise ValueError("Expected a project-relative path without traversal")
+    path = (root / value).resolve()
+    if not path.is_relative_to(root.resolve()) or not path.is_file():
+        raise ValueError("Path must resolve to an existing file within the project")
+    return path
+
+
+def schema_findings(
+    value: Any, name: str, *, candidate: bool = False
+) -> list[Finding]:
+    schema = json.loads((SCHEMA_ROOT / name).read_text())
+    validator: Validator = Draft202012Validator(schema, format_checker=FormatChecker())
+    if name == "generation-request.schema.json" and isinstance(value, dict):
+        version = value.get("schema_version")
+        if version in (1, 2, 3):
+            validator = validator.evolve(schema={"$ref": f"#/$defs/requestV{version}"})
+    if (
+        name == "production-decision.schema.json" and isinstance(value, dict)
+        and value.get("schema_version") == 2
+    ):
+        validator = validator.evolve(schema={"$ref": "#/$defs/decisionV2"})
+    return [
+        Finding("schema.valid", error.message, ".".join(map(str, error.path)))
+        for error in validator.iter_errors(value)
+    ]
+
+
+def production_context_module() -> ModuleType:
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    return importlib.import_module("production_context")
+
+
+def operational_context(
+    root: Path, *, unit_id: str | None = None, production_scope: bool = False,
+    context: Any = None,
+) -> Any:
+    module = production_context_module()
+    if production_scope and unit_id is not None:
+        raise ValueError("Production scope cannot select a unit")
+    if context is not None:
+        if getattr(context, "_candidate_manifest", None) is not None:
+            raise ValueError("Candidate contexts cannot authorize operational work")
+        if getattr(context, "legacy", False):
+            if module.has_production_manifest(root):
+                raise ValueError("Legacy context cannot authorize scoped production")
+            return module.resolve_context(root)
+        identity = context if isinstance(context, dict) else context.identity()
+        if schema_findings(identity, "production-context.schema.json"):
+            raise ValueError("Invalid typed production context")
+        module.validate_record_context(
+            root, identity,
+            unit_id=unit_id if unit_id is not None else identity.get("unit_id"),
+            kind="production" if production_scope else identity["kind"],
+        )
+        if identity["kind"] == "production":
+            return module.resolve_production_context(root)
+        return module.resolve_context(root, identity["unit_id"])
+    return (
+        module.resolve_production_context(root) if production_scope
+        else module.resolve_context(root, unit_id)
+    )
+
+
+def record_scope_findings(
+    root: Path, record: dict[str, Any], *, context: Any = None,
+    unit_id: str | None = None, production_scope: bool = False,
+    decision: bool = False,
+) -> list[Finding]:
+    module = production_context_module()
+    scoped = record.get("schema_version") == (2 if decision else 3)
+    if not module.has_production_manifest(root):
+        if scoped or "context" in record or unit_id is not None or production_scope:
+            return [Finding("production.context_hash", "Scoped work requires an active production manifest")]
+        return []
+    try:
+        current = operational_context(
+            root, unit_id=unit_id, production_scope=production_scope, context=context,
+        )
+        if not scoped:
+            raise ValueError("Unscoped history cannot be reinterpreted on an active unit layout")
+        module.validate_record_context(
+            root, record.get("context"), unit_id=current.unit_id,
+            kind=current.identity()["kind"],
+        )
+        paths = (
+            [record["subject_path"]] if decision else
+            [record["prompt_file"], record.get("extensions", {}).get("expected_output")]
+        )
+        for relative in paths:
+            if relative is None:
+                continue
+            path = Path(relative)
+            resolved = (root / path).resolve()
+            if path.is_absolute() or ".." in path.parts or not resolved.is_relative_to(root.resolve()):
+                raise ValueError("Scoped artifact path escapes production")
+            parts = resolved.relative_to(root.resolve()).parts
+            kind = current.identity()["kind"]
+            if kind == "production":
+                if parts and parts[0] in ("scenes", "units", "studio"):
+                    raise ValueError("Production canon cannot own unit artifacts")
+                if decision and record["decision_type"] != "variant_selection":
+                    raise ValueError("Production context authorizes canon, not unit stage locks")
+            elif len(parts) > 1 and (
+                (parts[0] == "scenes" and parts[1] not in current.scene_ids)
+                or (parts[0] == "units" and parts[1] != current.unit_id)
+            ):
+                raise ValueError("Artifact belongs to a foreign unit")
+            elif parts and parts[0] == "elements":
+                raise ValueError("Shared canon requires explicit production scope")
+        if decision and current.unit_brief is not None:
+            brief = current.unit_brief.relative_to(root.resolve()).as_posix()
+            if record["upstream_sha256"].get(brief) != hashlib.sha256(current.unit_brief.read_bytes()).hexdigest():
+                raise ValueError("Unit decision requires its current unit brief upstream hash")
+        if decision and (root / "task_ids.json").exists():
+            registry = json.loads(contained_path(root, "task_ids.json").read_text())
+            if schema_findings(registry, "task-registry.schema.json"):
+                raise ValueError("Cannot verify selection against an invalid task registry")
+            subject = (root / record["subject_path"]).resolve()
+            for task in registry["tasks"]:
+                output = task.get("extensions", {}).get("expected_output")
+                if (
+                    isinstance(output, str) and (root / output).resolve() == subject
+                    and (task.get("schema_version") != 3 or task.get("context") != record["context"])
+                ):
+                    raise ValueError("Selection cannot reinterpret a foreign or unscoped operation")
+    except (ValueError, TypeError, OSError, RuntimeError, YAMLError) as error:
+        return [Finding("production.context_hash", str(error), "context")]
+    return []
+
+
+def candidate_scope_findings(
+    root: Path, context: Any, *, manifest: str | Path, unit_id: str | None = None
+) -> list[Finding]:
+    findings = schema_findings(context, "production-context.schema.json")
+    if findings:
+        return findings
+    if context["kind"] != "unit":
+        return [Finding(
+            "production.unsupported_scope",
+            "unsupported production scope: shared canon fingerprint resolution is not implemented",
+            "context",
+        )]
+    try:
+        current = production_context_module().resolve_candidate_context(root, manifest, unit_id).identity()
+        if context != current:
+            return [Finding("production.context_hash", "Candidate scope is foreign or stale", "context")]
+    except (ValueError, TypeError, OSError, RuntimeError, YAMLError) as error:
+        return [Finding("production.context_hash", str(error), "context")]
+    return []
+
+
+def compute_request_hash(
+    prompt_bytes: bytes,
+    references: list[dict[str, Any]],
+    model: str,
+    operation: str,
+    params: dict[str, Any],
+    *,
+    approval_mode: str | None = None,
+    project_sha256: str | None = None,
+    schema_version: int | None = None,
+    context: dict[str, Any] | None = None,
+) -> str:
+    if schema_version is not None and schema_version not in (1, 2, 3):
+        raise ValueError("Unsupported request hash version")
+    if context is not None and schema_version != 3:
+        raise ValueError("Typed context requires explicit request hash version 3")
+    if schema_version == 3:
+        if schema_findings(context, "production-context.schema.json"):
+            raise ValueError("Request hash version 3 requires valid typed context")
+        if approval_mode is None or project_sha256 is None:
+            raise ValueError("Request hash version 3 requires approval mode and project hash")
+    body: dict[str, Any] = {
+        "prompt_sha256": hashlib.sha256(prompt_bytes).hexdigest(),
+        "model": model,
+        "operation": operation,
+        "params": params,
+        "references": [
+            {key: ref.get(key) for key in ("sha256", "role", "binding")}
+            for ref in references
+        ],
+    }
+    if approval_mode is not None or project_sha256 is not None:
+        body["approval_mode"] = approval_mode
+        body["project_sha256"] = project_sha256
+        body["references"] = [
+            {
+                key: ref.get(key)
+                for key in ("sha256", "role", "binding", "approval_evidence")
+            }
+            for ref in references
+        ]
+    if schema_version == 3:
+        body["context"] = context
+    return hashlib.sha256(
+        json.dumps(
+            body,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode()
+    ).hexdigest()
+
+
+def parse_frontmatter(text: str) -> dict[str, Any]:
+    match = re.match(r"\A---\s*\n(.*?)\n---(?:\n|$)", text, re.DOTALL)
+    if not match:
+        raise ValueError("Expected YAML frontmatter")
+    metadata = YAML(typ="safe").load(match.group(1))
+    if not isinstance(metadata, dict):
+        raise TypeError("Expected frontmatter mapping")
+    return metadata
+
+
+MARKET_LIST_FIELDS = ("subtitle_languages", "cultural_constraints", "content_limits", "unverified")
+EPISODE_NUMBER_FIELDS = ("count", "duration_s", "max_recurring_cast")
+
+
+def market_card_problems(metadata: dict[str, Any]) -> list[str]:
+    market = metadata.get("market")
+    episode = metadata.get("episode")
+    problems: list[str] = []
+    if market is not None:
+        if not isinstance(market, dict):
+            problems.append("market must be a mapping")
+        else:
+            languages = market.get("dialogue_languages")
+            if languages is not None:
+                entries = languages if isinstance(languages, list) else [None]
+                if not all(isinstance(entry, dict) and entry.get("language") for entry in entries):
+                    problems.append("market.dialogue_languages must list entries with a language")
+            for field in MARKET_LIST_FIELDS:
+                if market.get(field) is not None and not isinstance(market[field], list):
+                    problems.append(f"market.{field} must be a list")
+    if episode is not None:
+        if not isinstance(episode, dict):
+            problems.append("episode must be a mapping")
+        else:
+            for field in EPISODE_NUMBER_FIELDS:
+                value = episode.get(field)
+                if value is not None and (
+                    isinstance(value, bool) or not isinstance(value, int | float) or value <= 0
+                ):
+                    problems.append(f"episode.{field} must be a positive number")
+            aspect = episode.get("aspect")
+            if aspect is not None and not re.fullmatch(r"\d+:\d+", str(aspect)):
+                problems.append("episode.aspect must look like 9:16")
+    return problems
+
+
+def project_market_card_problems(root: Path) -> list[str]:
+    text = contained_path(root, "project.md").read_text()
+    metadata = parse_frontmatter(text) if text.startswith("---") else {}
+    return market_card_problems(metadata)
+
+
+def frontmatter(root: Path, relative: str) -> dict[str, Any]:
+    return parse_frontmatter(contained_path(root, relative).read_text())
+
+
+def project_review_mode(root: Path, *, context: Any = None) -> str:
+    from production_profiles import review_mode
+
+    module = production_context_module()
+    if module.has_production_manifest(root):
+        current = operational_context(root, context=context)
+        settings = module.context_fingerprint_payload(current)["effective_settings"]
+        return review_mode(settings)
+    path = root / "project.md"
+    if not path.exists() and not path.is_symlink():
+        return "default"
+    text = contained_path(root, "project.md").read_text(encoding="utf-8")
+    return review_mode(parse_frontmatter(text) if text.startswith("---") else {})
+
+
+def request_review_findings(
+    root: Path, request: dict[str, Any], review: Any, required_rule_ids: list[str],
+) -> list[Finding]:
+    try:
+        mode = project_review_mode(root, context=request.get("context"))
+    except (ValueError, TypeError, OSError, UnicodeError, YAMLError) as error:
+        return [Finding("review.current_mode", str(error), "project.md")]
+    if review is not None:
+        return validate_review(review, request.get("request_sha256", ""), required_rule_ids)
+    if mode == "strict" or required_rule_ids:
+        return [Finding(
+            "review.complete_evidence",
+            "A completed matching review is required in strict mode or for explicit required rules",
+        )]
+    return []
+
+
+def project_mode_snapshot(root: Path) -> tuple[str, str]:
+    path = contained_path(root, "project.md")
+    content = path.read_bytes()
+    text = content.decode("utf-8")
+    metadata = parse_frontmatter(text) if text.startswith("---") else {}
+    mode = metadata.get("approval_mode", "approve_for_me")
+    if mode not in ("approve_for_me", "ask_for_approval"):
+        raise ValueError("Invalid project approval mode")
+    return mode, hashlib.sha256(content).hexdigest()
+
+
+def project_mode_findings(
+    root: Path, request: dict[str, Any], *, candidate: bool = False
+) -> list[Finding]:
+    if request["schema_version"] in (2, 3):
+        try:
+            mode, digest = project_mode_snapshot(root)
+        except (ValueError, TypeError, OSError, UnicodeError, YAMLError) as error:
+            return [Finding("approval.current_mode", str(error), "project.md")]
+    if not candidate:
+        try:
+            project_review_mode(root, context=request.get("context"))
+            path = root / "project.md"
+            if request["schema_version"] == 1 and (path.exists() or path.is_symlink()):
+                text = contained_path(root, "project.md").read_text(encoding="utf-8")
+                metadata = parse_frontmatter(text) if text.startswith("---") else {}
+                if "review_mode" in metadata:
+                    raise ValueError("Explicit review_mode requires a version-2 generation request")
+        except (ValueError, TypeError, OSError, UnicodeError, YAMLError) as error:
+            return [Finding("review.current_mode", str(error), "project.md")]
+    if request["schema_version"] not in (2, 3):
+        return []
+    try:
+        if request["schema_version"] == 3 and not candidate:
+            digest = production_context_module().context_project_sha256(root)
+    except (ValueError, TypeError, OSError, UnicodeError, YAMLError) as error:
+        return [Finding("approval.current_mode", str(error), "project.md")]
+    if request["approval_mode"] != mode or request["project_sha256"] != digest:
+        return [
+            Finding(
+                "approval.current_mode",
+                "Project approval mode or project.md changed after request preparation",
+                "project.md",
+            )
+        ]
+    return []
+
+
+def selected_manifest_value(
+    metadata: dict[str, Any], evidence: dict[str, Any]
+) -> str | None:
+    field = evidence.get("field")
+    if field not in ("selected_variant", "selected_variants"):
+        return None
+    selected = metadata.get(field)
+    if field == "selected_variants":
+        selected = (
+            selected.get(evidence.get("key")) if isinstance(selected, dict) else None
+        )
+    return selected if isinstance(selected, str) and selected != "auto" else None
+
+
+def approval_matches(root: Path, ref: dict[str, Any], target: Path) -> bool:
+    evidence = ref.get("approval_evidence", {})
+    try:
+        manifest = contained_path(root, evidence.get("manifest", ""))
+        metadata = frontmatter(root, evidence.get("manifest", ""))
+        selected = selected_manifest_value(metadata, evidence)
+        if (
+            not isinstance(selected, str)
+            or selected == "auto"
+            or Path(selected).is_absolute()
+            or ".." in Path(selected).parts
+        ):
+            return False
+        return any(
+            candidate.resolve() == target
+            for candidate in (root / selected, manifest.parent / selected)
+        )
+    except (OSError, ValueError, TypeError, AttributeError, YAMLError):
+        return False
+
+
+def candidate_review_findings(
+    root: Path, review: Any, subject_path: str, subject_sha256: str
+) -> list[Finding]:
+    findings = schema_findings(review, "candidate-review.schema.json")
+    if findings:
+        return findings
+    if (
+        review["artifact_path"] != subject_path
+        or review["artifact_sha256"] != subject_sha256
+        or review["status"] != "pass"
+    ):
+        findings.append(
+            Finding(
+                "approval.passing_review", "Review is stale, incomplete, or failing"
+            )
+        )
+    if not any(check["status"] == "pass" for check in review["checks"]):
+        findings.append(
+            Finding("approval.passing_review", "Review has no passing check")
+        )
+    if any(check["status"] in ("fail", "incomplete") for check in review["checks"]):
+        findings.append(
+            Finding(
+                "approval.passing_review",
+                "Review contains a failed or incomplete check",
+            )
+        )
+    method = review["inspection_method"].lower()
+    suffix = Path(subject_path).suffix.lower()
+    if suffix in (".mp4", ".mov", ".mkv", ".webm") and not any(
+        word in method for word in ("playback", "temporal")
+    ):
+        findings.append(
+            Finding("approval.inspection_method", "Video requires temporal inspection")
+        )
+    if suffix in (".wav", ".mp3", ".m4a", ".aac", ".flac") and "listen" not in method:
+        findings.append(
+            Finding("approval.inspection_method", "Audio requires listening evidence")
+        )
+    try:
+        subject = contained_path(root, subject_path)
+        if hashlib.sha256(subject.read_bytes()).hexdigest() != subject_sha256:
+            findings.append(
+                Finding(
+                    "approval.selected_hash", "Selected artifact changed", subject_path
+                )
+            )
+    except (ValueError, OSError) as error:
+        findings.append(Finding("approval.selected_hash", str(error), subject_path))
+    return findings
+
+
+def studio_project(root: Path, context: Any = None) -> bool:
+    try:
+        module = production_context_module()
+        if module.has_production_manifest(root):
+            current = operational_context(root, context=context)
+            if current.identity()["kind"] == "production":
+                data = json.loads(contained_path(root, "production.json").read_text())
+                return any(
+                    studio_project(root, module.resolve_context(root, unit["id"]))
+                    for unit in data["units"]
+                )
+            studio = current.studio_root
+            initialized = (
+                studio.is_dir() and not studio.is_symlink()
+                and (studio / "index.html").is_file()
+                and (studio / "hyperframes.json").is_file()
+            )
+            if not initialized:
+                return False
+            for name in ("index.html", "hyperframes.json"):
+                contained_path(root, (studio / name).relative_to(root.resolve()).as_posix())
+            return isinstance(json.loads((studio / "hyperframes.json").read_text()), dict)
+    except (ValueError, TypeError, OSError, RuntimeError):
+        return False
+    studio = root / "studio"
+    canvas = root / "showcase.json"
+    return (
+        studio.is_dir()
+        and not studio.is_symlink()
+        and not canvas.exists()
+        and not canvas.is_symlink()
+    )
+
+
+def decision_findings(
+    root: Path, decision: Any, *, require_current_project: bool = False,
+    context: Any = None, unit_id: str | None = None, production_scope: bool = False,
+) -> list[Finding]:
+    findings = schema_findings(decision, "production-decision.schema.json")
+    if findings:
+        return findings
+    scope = record_scope_findings(
+        root, decision, context=context, unit_id=unit_id,
+        production_scope=production_scope, decision=True,
+    )
+    findings.extend(scope)
+    if scope:
+        return findings
+    effective_context = decision.get("context") if decision["schema_version"] == 2 else None
+    if effective_context and not studio_project(root, effective_context):
+        findings.append(Finding("approval.authorization", "Scoped decisions require an initialized valid unit Studio"))
+    authorization = decision.get("authorization") or {}
+    if authorization.get("source") == "chat" and not studio_project(root, effective_context):
+        findings.append(
+            Finding(
+                "approval.authorization",
+                "Chat authorization is valid only in a Studio project",
+            )
+        )
+    if decision["result"] != "approved":
+        findings.append(Finding("approval.decision_result", "Decision is not approved"))
+    subject_sha256 = decision.get("selected_sha256", decision.get("subject_sha256"))
+    try:
+        subject = contained_path(root, decision["subject_path"])
+        if hashlib.sha256(subject.read_bytes()).hexdigest() != subject_sha256:
+            findings.append(
+                Finding(
+                    "approval.selected_hash",
+                    "Selected artifact changed",
+                    decision["subject_path"],
+                )
+            )
+    except (ValueError, OSError) as error:
+        findings.append(
+            Finding("approval.selected_hash", str(error), decision["subject_path"])
+        )
+    try:
+        review_path = contained_path(root, decision["review_path"])
+        review_bytes = review_path.read_bytes()
+        if hashlib.sha256(review_bytes).hexdigest() != decision["review_sha256"]:
+            findings.append(
+                Finding(
+                    "approval.review_hash",
+                    "Review file changed",
+                    decision["review_path"],
+                )
+            )
+        else:
+            review = json.loads(review_bytes)
+            findings.extend(
+                candidate_review_findings(
+                    root, review, decision["subject_path"], subject_sha256
+                )
+            )
+    except (ValueError, OSError, UnicodeError, json.JSONDecodeError) as error:
+        findings.append(
+            Finding("approval.passing_review", str(error), decision["review_path"])
+        )
+    for path, digest in decision["upstream_sha256"].items():
+        try:
+            upstream = contained_path(root, path)
+            if hashlib.sha256(upstream.read_bytes()).hexdigest() != digest:
+                findings.append(
+                    Finding("approval.upstream_hash", "Upstream artifact changed", path)
+                )
+        except (ValueError, OSError) as error:
+            findings.append(Finding("approval.upstream_hash", str(error), path))
+    if require_current_project or decision["schema_version"] == 2:
+        findings.extend(
+            project_mode_findings(
+                root,
+                {
+                    "schema_version": 3 if decision["schema_version"] == 2 else 2,
+                    "approval_mode": decision["approval_mode"],
+                    "project_sha256": decision["project_sha256"],
+                    **({"context": decision["context"]} if decision["schema_version"] == 2 else {}),
+                },
+            )
+        )
+    return findings
+
+
+def approval_decision_findings(
+    root: Path, ref: dict[str, Any], target: Path, *, context: Any = None
+) -> list[Finding]:
+    evidence = ref["approval_evidence"]
+    path = ref["path"]
+    findings: list[Finding] = []
+    if not approval_matches(root, ref, target):
+        findings.append(
+            Finding(
+                "approval.selected_variant",
+                "Reference does not match the manifest selection",
+                path,
+            )
+        )
+        return findings
+    if evidence.get("evidence_type") == "legacy":
+        return legacy_approval_findings(root, ref)
+    try:
+        metadata = frontmatter(root, evidence["manifest"])
+        if (
+            evidence["field"] == "selected_variant"
+            and metadata.get("status") != "approved"
+        ):
+            findings.append(
+                Finding(
+                    "approval.manifest_status",
+                    "Manifest selection is not approved",
+                    evidence["manifest"],
+                )
+            )
+        manifest_evidence = metadata.get("selection_evidence")
+        if evidence["field"] == "selected_variants":
+            manifest_evidence = (
+                manifest_evidence.get(evidence["key"])
+                if isinstance(manifest_evidence, dict)
+                else None
+            )
+        expected = {
+            key: evidence[key]
+            for key in (
+                "decision_id",
+                "decision_path",
+                "decision_sha256",
+                "review_path",
+                "review_sha256",
+                "selected_sha256",
+            )
+        }
+        if not isinstance(manifest_evidence, dict) or any(
+            manifest_evidence.get(key) != value for key, value in expected.items()
+        ):
+            findings.append(
+                Finding(
+                    "approval.manifest_evidence",
+                    "Manifest decision evidence differs from request",
+                    evidence["manifest"],
+                )
+            )
+        if evidence["decision_path"] != f"decisions/{evidence['decision_id']}.json":
+            findings.append(
+                Finding(
+                    "approval.decision_path",
+                    "Decision path does not match decision ID",
+                    evidence["decision_path"],
+                )
+            )
+            return findings
+        decision_file = contained_path(root, evidence["decision_path"])
+        content = decision_file.read_bytes()
+        if hashlib.sha256(content).hexdigest() != evidence["decision_sha256"]:
+            findings.append(
+                Finding(
+                    "approval.decision_hash",
+                    "Decision file changed",
+                    evidence["decision_path"],
+                )
+            )
+            return findings
+        decision = json.loads(content)
+        decision_context = context
+        if (
+            isinstance(decision, dict) and isinstance(decision.get("context"), dict)
+            and decision["context"].get("kind") == "production"
+        ):
+            decision_context = production_context_module().resolve_production_context(root)
+        findings.extend(decision_findings(root, decision, context=decision_context))
+        if schema_findings(decision, "production-decision.schema.json"):
+            return findings
+        if (
+            decision["decision_id"] != evidence["decision_id"]
+            or decision["decision_type"] != "variant_selection"
+            or decision["subject_path"] != path
+            or decision["selected_sha256"] != ref["sha256"]
+            or decision["selected_sha256"] != evidence["selected_sha256"]
+            or decision["selected_variant"]
+            != selected_manifest_value(metadata, evidence)
+            or decision["review_path"] != evidence["review_path"]
+            or decision["review_sha256"] != evidence["review_sha256"]
+            or (
+                isinstance(manifest_evidence, dict)
+                and (
+                    manifest_evidence.get("actor") != decision["actor"]
+                    or manifest_evidence.get("approval_mode")
+                    != decision["approval_mode"]
+                )
+            )
+        ):
+            findings.append(
+                Finding(
+                    "approval.decision_binding",
+                    "Decision does not match the selected reference",
+                    path,
+                )
+            )
+    except (
+        ValueError,
+        TypeError,
+        OSError,
+        UnicodeError,
+        json.JSONDecodeError,
+        YAMLError,
+    ) as error:
+        findings.append(Finding("approval.decision_binding", str(error), path))
+    return findings
+
+
+def legacy_approval_findings(root: Path, ref: dict[str, Any]) -> list[Finding]:
+    evidence = ref["approval_evidence"]
+    findings: list[Finding] = []
+    if evidence["selected_sha256"] != ref["sha256"]:
+        findings.append(
+            Finding(
+                "approval.selected_hash",
+                "Legacy selection hash differs from reference",
+                ref["path"],
+            )
+        )
+    try:
+        metadata = frontmatter(root, evidence["manifest"])
+        if (
+            evidence["field"] == "selected_variant"
+            and metadata.get("status") != "approved"
+        ):
+            findings.append(
+                Finding(
+                    "approval.legacy_status",
+                    "Legacy selection is not approved",
+                    evidence["manifest"],
+                )
+            )
+        selected = selected_manifest_value(metadata, evidence)
+        audit_path = contained_path(root, evidence["audit_path"])
+        audit_bytes = audit_path.read_bytes()
+        if hashlib.sha256(audit_bytes).hexdigest() != evidence["audit_sha256"]:
+            findings.append(
+                Finding(
+                    "approval.legacy_audit",
+                    "Legacy audit log changed",
+                    evidence["audit_path"],
+                )
+            )
+        else:
+            latest = None
+            for line in audit_bytes.decode("utf-8").splitlines():
+                event = json.loads(line)
+                selections = event.get("selections", {})
+                if (
+                    isinstance(selections, dict)
+                    and evidence["legacy_asset_id"] in selections
+                ):
+                    latest = selections[evidence["legacy_asset_id"]]
+            if latest != selected:
+                findings.append(
+                    Finding(
+                        "approval.legacy_audit",
+                        "Legacy audit does not confirm the current selection",
+                        evidence["audit_path"],
+                    )
+                )
+    except (
+        ValueError,
+        TypeError,
+        OSError,
+        UnicodeError,
+        json.JSONDecodeError,
+        YAMLError,
+    ) as error:
+        findings.append(
+            Finding("approval.legacy_audit", str(error), evidence["audit_path"])
+        )
+    return findings
+
+
+def board_finding(path: str) -> Finding:
+    return Finding(
+        "board.animatic_review_only",
+        "Storyboard panels, boards, sheets, overviews and animatics are planning artifacts, never generation inputs",
+        path,
+    )
+
+
+def is_draft_promotion(params: Any) -> bool:
+    task_id = params.get("draft_task_id") if isinstance(params, dict) else None
+    return isinstance(task_id, str) and bool(task_id.strip())
+
+
+def draft_selected(
+    root: Path, draft: dict[str, Any], *, require_decision: bool = False
+) -> bool:
+    scoped = draft.get("schema_version") == 3
+    if scoped and record_scope_findings(root, draft, context=draft.get("context")):
+        return False
+    if draft["review_status"] == "approved" and not require_decision and not scoped:
+        project = root / "project.md"
+        project_text = (
+            contained_path(root, "project.md").read_text()
+            if project.exists() or project.is_symlink()
+            else ""
+        )
+        metadata = parse_frontmatter(project_text) if project_text.startswith("---") else {}
+        if "approval_mode" not in metadata:
+            return True
+    output = draft.get("extensions", {}).get("expected_output")
+    for path in sorted((root / "decisions").glob("*.json")):
+        try:
+            decision = json.loads(
+                contained_path(root, f"decisions/{path.name}").read_text()
+            )
+        except (ValueError, OSError, UnicodeError):
+            continue
+        if (
+            isinstance(decision, dict)
+            and decision.get("decision_type") == "variant_selection"
+            and decision.get("subject_path") == output
+            and not decision_findings(
+                root, decision, require_current_project=True, context=draft.get("context"),
+            )
+        ):
+            return True
+    return False
+
+
+def draft_promotion_findings(root: Path, request: dict[str, Any]) -> list[Finding]:
+    task_id = request["params"]["draft_task_id"]
+    try:
+        registry = json.loads(contained_path(root, "task_ids.json").read_text())
+        if schema_findings(registry, "task-registry.schema.json"):
+            raise ValueError("Task registry is invalid")
+        draft = next(
+            (task for task in registry["tasks"] if task["provider_task_id"] == task_id),
+            None,
+        )
+        if draft is None:
+            message = f"draft_task_id {task_id} names no registered operation"
+        elif draft.get("context") != request.get("context"):
+            message = "Draft and promotion must have the same effective production context"
+        elif request.get("schema_version") == 3 and (
+            record_scope_findings(root, request, context=request.get("context"))
+            or record_scope_findings(root, draft, context=request.get("context"))
+        ):
+            message = "Draft production context is stale or invalid"
+        elif not (
+            SEEDANCE_25_MODEL.search(draft["model"].lower())
+            and draft["model"] == request["model"]
+            and draft["params"].get("draft") is True
+            and draft["params"].get("resolution") == "480p"
+        ):
+            message = f"{draft['operation_id']} is not a 480p draft of this model"
+        elif (
+            draft["submission_status"] != "terminal"
+            or draft["provider_status"] != "succeeded"
+        ):
+            message = f"{draft['operation_id']} is not a successfully completed draft"
+        elif not draft_selected(
+            root,
+            draft,
+            require_decision=request["schema_version"] in (2, 3) or draft["schema_version"] in (2, 3),
+        ):
+            message = f"{draft['operation_id']} has no approved review or selection"
+        elif draft["prompt_sha256"] != request["prompt_sha256"]:
+            message = f"Prompt differs from the prompt of {draft['operation_id']}"
+        elif request["schema_version"] == 3 and draft["transport"] != request["transport"]:
+            message = "Native promotion must use the draft transport"
+        else:
+            if request["schema_version"] == 3:
+                ledger = importlib.import_module("draft_ledger")
+                ledger.require_promotable_draft(root, draft, request["operation_id"])
+            return []
+    except (ValueError, TypeError, OSError, UnicodeError, YAMLError) as error:
+        message = f"Cannot verify the draft: {error}"
+    return [Finding("seedance.draft_promotion_source", message, "task_ids.json")]
+
+
+def reference_findings(
+    root: Path,
+    references: list[dict[str, Any]],
+    prompt: str,
+    schema_version: int = 1,
+    *,
+    model: str = "",
+    allow_board_references: bool = False,
+    inherits_inputs: bool = False,
+    context: Any = None,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    guard_boards = board_guard_applies(model, allow_board_references)
+    counters = {"Image": 0, "Video": 0, "Audio": 0}
+    expected_bindings: list[str] = []
+    for ref in references:
+        path = ref["path"]
+        board_flagged = guard_boards and is_board_artifact(path)
+        if ref.get("control_only"):
+            findings.append(
+                Finding(
+                    "references.control_only",
+                    "Control-only assets are not eligible generation inputs",
+                    path,
+                )
+            )
+        try:
+            target = contained_path(root, path)
+        except ValueError as error:
+            if board_flagged:
+                findings.append(board_finding(path))
+            findings.append(Finding("path.containment", str(error), path))
+            continue
+        if not board_flagged and guard_boards:
+            board_flagged = is_board_artifact(
+                target.relative_to(root.resolve()).as_posix()
+            )
+        if board_flagged:
+            findings.append(board_finding(path))
+        if hashlib.sha256(target.read_bytes()).hexdigest() != ref["sha256"]:
+            findings.append(
+                Finding("references.current_hashes", "Reference content changed", path)
+            )
+        if schema_version in (2, 3):
+            if schema_version == 3 and ref["approval_evidence"].get("evidence_type") == "legacy":
+                findings.append(Finding("production.context_hash", "Unscoped reference approval cannot authorize scoped work", path))
+            else:
+                findings.extend(approval_decision_findings(root, ref, target, context=context))
+        elif not approval_matches(root, ref, target):
+            findings.append(
+                Finding(
+                    "approval.explicit_choice",
+                    "Reference must match an explicit manifest selection",
+                    path,
+                )
+            )
+        media = (
+            "Audio"
+            if "audio" in ref["role"]
+            else "Video"
+            if "video" in ref["role"]
+            else "Image"
+        )
+        counters[media] += 1
+        expected = f"@{media} {counters[media]}"
+        expected_bindings.append(ref["binding"])
+        if ref["binding"] != expected or expected not in prompt:
+            findings.append(
+                Finding(
+                    "references.ordered_bindings",
+                    f"Expected bound input {expected}",
+                    path,
+                )
+            )
+    actual = set(re.findall(r"@(?:Image|Video|Audio) \d+\b", prompt))
+    if inherits_inputs and not references:
+        return findings
+    if actual != set(expected_bindings):
+        findings.append(
+            Finding(
+                "references.ordered_bindings",
+                "Prompt bindings and ordered inputs differ",
+            )
+        )
+    return findings
+
+
+def external_schema_references(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(
+            (key in ("$ref", "$dynamicRef") and not str(child).startswith("#"))
+            or external_schema_references(child)
+            for key, child in value.items()
+        )
+    if isinstance(value, list):
+        return any(external_schema_references(child) for child in value)
+    return False
+
+
+def capability_findings(request: dict[str, Any], evidence: Any) -> list[Finding]:
+    malformed = schema_findings(evidence, "capability-evidence.schema.json")
+    if malformed:
+        return [
+            Finding("model.supported_mode", finding.message) for finding in malformed
+        ]
+    if external_schema_references(evidence["parameters"]):
+        return [
+            Finding(
+                "model.supported_mode",
+                "Capability schemas must be self-contained; remote references are not loaded",
+            )
+        ]
+    findings: list[Finding] = []
+    if evidence.get("model") != request["model"] or request[
+        "operation"
+    ] not in evidence.get("operations", []):
+        findings.append(
+            Finding(
+                "model.supported_mode",
+                "Model or operation is absent from capability evidence",
+            )
+        )
+    properties = evidence.get("parameters", {})
+    if not isinstance(properties, dict):
+        return [
+            Finding(
+                "model.supported_mode", "Parameter evidence must be a schema mapping"
+            )
+        ]
+    schema = {
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": False,
+        "required": evidence.get("required_parameters", []),
+    }
+    try:
+        Draft202012Validator.check_schema(schema)
+        for error in Draft202012Validator(schema).iter_errors(request["params"]):
+            findings.append(Finding("model.supported_mode", error.message))
+    except (SchemaError, TypeError, ValueError) as error:
+        findings.append(
+            Finding("model.supported_mode", f"Invalid capability schema: {error}")
+        )
+    roles = [ref["role"] for ref in request["references"]]
+    if any(role not in evidence.get("reference_roles", []) for role in roles):
+        findings.append(
+            Finding("model.supported_mode", "Reference role is unsupported")
+        )
+    maximum = evidence.get("max_references", 0)
+    if not isinstance(maximum, int) or len(roles) > maximum:
+        findings.append(
+            Finding(
+                "model.supported_mode", "Reference count exceeds verified allowance"
+            )
+        )
+    if (
+        "reference_image" in roles
+        and any(role in roles for role in ("first_frame", "last_frame"))
+        and not evidence.get("supports_first_frame_with_reference_images", False)
+    ):
+        findings.append(
+            Finding(
+                "model.supported_mode",
+                "Mixed frame and reference-image roles are not verified",
+            )
+        )
+    return findings
+
+
+def request_hash_findings(project_root: Path, request: Any) -> list[Finding]:
+    findings = schema_findings(request, "generation-request.schema.json")
+    if findings:
+        return findings
+    root = Path(project_root).resolve()
+    try:
+        prompt_path = contained_path(root, request["prompt_file"])
+        prompt_bytes = prompt_path.read_bytes()
+        prompt_bytes.decode("utf-8")
+    except (ValueError, OSError, UnicodeError) as error:
+        return [Finding("path.containment", str(error), request["prompt_file"])]
+    if hashlib.sha256(prompt_bytes).hexdigest() != request["prompt_sha256"]:
+        findings.append(
+            Finding(
+                "prompt.current_hash",
+                "Prompt snapshot content changed",
+                request["prompt_file"],
+            )
+        )
+    try:
+        digest = compute_request_hash(
+            prompt_bytes,
+            request["references"],
+            request["model"],
+            request["operation"],
+            request["params"],
+            approval_mode=request.get("approval_mode"),
+            project_sha256=request.get("project_sha256"),
+            schema_version=request["schema_version"],
+            context=request.get("context"),
+        )
+        if digest != request["request_sha256"]:
+            findings.append(
+                Finding(
+                    "request.current_hash",
+                    "Request content differs from the reviewed request",
+                )
+            )
+    except (ValueError, TypeError) as error:
+        findings.append(Finding("request.current_hash", str(error)))
+    return findings
+
+
+def candidate_request_findings(
+    project_root: Path, request: Any, *, manifest: str | Path, unit_id: str | None = None
+) -> list[Finding]:
+    findings = request_hash_findings(project_root, request)
+    if schema_findings(request, "generation-request.schema.json"):
+        return findings
+    if request["schema_version"] != 3:
+        return findings + [Finding("production.context_hash", "Candidate request must be version 3")]
+    findings.extend(candidate_scope_findings(
+        project_root, request["context"], manifest=manifest, unit_id=unit_id,
+    ))
+    findings.extend(project_mode_findings(project_root, request, candidate=True))
+    return findings
+
+
+def prepared_evidence_findings(
+    project_root: Path, request: Any, allow_board_references: bool = False, *,
+    unit_id: str | None = None, production_scope: bool = False, context: Any = None,
+) -> list[Finding]:
+    root = Path(project_root).resolve()
+    findings = request_hash_findings(root, request)
+    if schema_findings(request, "generation-request.schema.json"):
+        return findings
+    scope = record_scope_findings(
+        root, request, context=context, unit_id=unit_id, production_scope=production_scope,
+    )
+    if scope:
+        return findings + scope
+    try:
+        prompt_bytes = contained_path(root, request["prompt_file"]).read_bytes()
+        prompt_text = prompt_bytes.decode("utf-8")
+    except (ValueError, OSError, UnicodeError) as error:
+        return findings + [Finding("path.containment", str(error), request["prompt_file"])]
+    if (
+        hashlib.sha256(prompt_bytes).hexdigest() != request["prompt_sha256"]
+        and not any(finding.rule_id == "prompt.current_hash" for finding in findings)
+    ):
+        findings.append(Finding(
+            "prompt.current_hash", "Prompt snapshot content changed", request["prompt_file"],
+        ))
+    promotion = is_draft_promotion(request["params"])
+    promotion_findings = draft_promotion_findings(root, request) if promotion else []
+    findings.extend(
+        reference_findings(
+            root,
+            request["references"],
+            prompt_text,
+            request["schema_version"],
+            model=request["model"],
+            allow_board_references=allow_board_references,
+            inherits_inputs=promotion and not promotion_findings,
+            context=request.get("context"),
+        )
+    )
+    findings.extend(promotion_findings)
+    findings.extend(project_mode_findings(root, request))
+    if (
+        request["submission_status"] != "prepared"
+        or request["provider_task_id"] is not None
+    ):
+        findings.append(
+            Finding(
+                "submission.reconcile_unknown",
+                "Existing or uncertain operations must reconcile rather than submit",
+            )
+        )
+    return findings
+
+
+def validate_request(
+    project_root: Path,
+    request: Any,
+    capability_evidence: Any,
+    allow_board_references: bool = False,
+    *, unit_id: str | None = None, production_scope: bool = False, context: Any = None,
+) -> list[Finding]:
+    findings = prepared_evidence_findings(
+        project_root, request, allow_board_references, unit_id=unit_id,
+        production_scope=production_scope, context=context,
+    )
+    if schema_findings(request, "generation-request.schema.json"):
+        return findings
+    findings.extend(capability_findings(request, capability_evidence))
+    return findings
+
+
+def validate_review(
+    review: Any, request_hash: str, required_rule_ids: list[str]
+) -> list[Finding]:
+    findings = schema_findings(review, "review-result.schema.json")
+    if findings:
+        return findings
+    if (
+        review["request_sha256"] != request_hash
+        or review["reviewer_status"] != "complete"
+    ):
+        findings.append(
+            Finding(
+                "review.complete_evidence",
+                "Review is incomplete or belongs to another request",
+            )
+        )
+    seen: set[str] = set()
+    for check in review["checks"]:
+        if check["rule_id"] in seen:
+            findings.append(
+                Finding("review.complete_evidence", "Duplicate rule result")
+            )
+        seen.add(check["rule_id"])
+        if check["status"] == "fail" or not check["evidence"].strip():
+            findings.append(
+                Finding(check["rule_id"], "Failed check or missing evidence")
+            )
+        if (
+            check["status"] == "not_applicable"
+            and check["rule_id"] in required_rule_ids
+        ):
+            findings.append(
+                Finding(
+                    check["rule_id"], "Required applicable checks cannot be skipped"
+                )
+            )
+    for missing in set(required_rule_ids) - seen:
+        findings.append(
+            Finding("review.complete_evidence", f"Missing required rule: {missing}")
+        )
+    return findings
+
+
+def reconcile_operation(
+    operation: dict[str, Any], provider_observation: dict[str, Any]
+) -> RecoveryDecision:
+    task_id = operation.get("provider_task_id") or provider_observation.get(
+        "provider_task_id"
+    )
+    status = provider_observation.get("provider_status")
+    if status == "succeeded":
+        return RecoveryDecision(
+            "download", task_id, "Recover the existing output; do not regenerate"
+        )
+    if status in ("failed", "cancelled", "expired", "moderation_rejected"):
+        return RecoveryDecision(
+            "review_failure",
+            task_id,
+            "Review failure evidence before authorizing a new operation",
+        )
+    if task_id:
+        return RecoveryDecision("poll", task_id, "Resume the existing provider task")
+    return RecoveryDecision(
+        "hold",
+        None,
+        "Acceptance is unknown; reconcile or obtain an explicit retry decision",
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Read-only generation preflight; never calls a provider"
+    )
+    parser.add_argument("--project", type=Path, required=True)
+    parser.add_argument("--request", type=Path, required=True)
+    parser.add_argument("--capabilities", type=Path, required=True)
+    parser.add_argument("--review", type=Path)
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--unit")
+    scope.add_argument("--production-scope", action="store_true")
+    parser.add_argument("--required-rule", action="append", default=[])
+    args = parser.parse_args()
+    try:
+        request = json.loads(args.request.read_text())
+        findings = validate_request(
+            args.project, request, json.loads(args.capabilities.read_text()),
+            unit_id=args.unit, production_scope=args.production_scope,
+        )
+        if not schema_findings(request, "generation-request.schema.json"):
+            review = json.loads(args.review.read_text()) if args.review else None
+            if args.review and review is None:
+                findings.extend(validate_review(review, request.get("request_sha256", ""), args.required_rule))
+            else:
+                findings.extend(request_review_findings(args.project, request, review, args.required_rule))
+    except (OSError, ValueError, TypeError, YAMLError) as error:
+        findings = [Finding("input.readable", str(error))]
+    print(
+        json.dumps(
+            {"ok": not findings, "findings": [asdict(f) for f in findings]}, indent=2
+        )
+    )
+    return int(bool(findings))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

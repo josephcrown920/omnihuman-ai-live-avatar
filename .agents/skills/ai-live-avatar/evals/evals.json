@@ -1,0 +1,41 @@
+{
+  "skill_name": "ai-live-avatar",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Draft only, no tools or generation. We have an approved original fictional adult presenter and synthetic voice. Write a short casual Tagalog plus Philippine English sales passage for fictional Luma phones and laptops. We have no specifications, prices, stock or real chat messages. Make it feel like talking to one viewer, not a demo or loud announcer. Include a Seed Audio prompt using the same original anchor and a compact performance plan.",
+      "expected_output": "Natural claim-safe quoted dialogue, separate delivery cues, explicit original anchor mapping and no fabricated audience activity.",
+      "files": [],
+      "expectations": [
+        "The dialogue preserves casual Tagalog plus Philippine English without fabricating specifications, prices, stock, discounts or customer activity.",
+        "Nonspoken delivery cues are separate from quoted speech and include connected ordinary-volume delivery rather than hype.",
+        "The audio handoff reuses the original anchor and distinguishes voice timbre from anchor words or performance.",
+        "A compact performance plan identifies objectives or tactics tied to the supplied passage."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Planning only. Our approved narration is 265.152 seconds, but delivery must be exactly 300 seconds. Preserve accepted recordings without speed, pitch, gain or padding changes. We plan OmniHuman parts of 180 and 120 seconds. A new insert may be generated after approval. Explain the extension, conform, driving split and verification approach. We have not listened to any future insert.",
+      "expected_output": "Reports 34.848 second gap, proposes authorized content, distinguishes approximate generation from PCM timing, preserves sources and requires listening.",
+      "files": [],
+      "expectations": [
+        "The exact shortfall is reported as 34.848 seconds without promising exact-duration synthesis.",
+        "The plan preserves accepted recordings and proposes scoped content extension instead of hidden time stretching, padding or word deletion.",
+        "The driving split converts once, splits PCM sample-exactly and verifies rejoined audio equals the converted master.",
+        "Quiet detection and technical checks are not claimed as listening, phonetic seam approval or video lip-sync evidence."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Planning only. We approved a seated presenter portrait, empty white table, green background and a 180-second recording. The OmniHuman create response was lost after submission and the MCP process restarted. We do not know the provider task ID. Should we resubmit using Seedance draft flags? Give the recovery decision, supported-input handoff and a restrained motion prompt. Do not make paid calls.",
+      "expected_output": "Retains submission uncertainty, no automatic retry or model substitution, separates input roles and writes compatible motion without inventing provider controls.",
+      "files": [],
+      "expectations": [
+        "The response retains submission_unknown and reconciles receipts or provider records before any explicitly authorized replacement.",
+        "It does not resubmit, switch models or add Seedance draft, resolution or promotion fields to OmniHuman.",
+        "The handoff separates portrait identity, driving speech and motion prompt while requiring current capability verification.",
+        "The motion prompt preserves white table, green background and fixed framing without adding products, text or imaginary audience replies."
+      ]
+    }
+  ]
+}

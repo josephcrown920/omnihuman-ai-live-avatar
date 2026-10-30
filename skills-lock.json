@@ -1,0 +1,143 @@
+{
+  "version": 1,
+  "skills": {
+    "ai-live-avatar": {
+      "source": "./local",
+      "sourceType": "local",
+      "skillPath": ".agents/skills/ai-live-avatar/SKILL.md",
+      "computedHash": "137022ec915cc30182e8306a8a53dc2b81d192000c84e01cd9df5e97688b6ade"
+    },
+    "ark-mcp": {
+      "source": "./local",
+      "sourceType": "local",
+      "skillPath": ".agents/skills/ark-mcp/SKILL.md",
+      "computedHash": "5ae21aed588315f739e34ab20911f85e6641d39da6c5f478fc3f1c802b849326"
+    },
+    "avatar-audio-conform": {
+      "source": "./local",
+      "sourceType": "local",
+      "skillPath": ".agents/skills/avatar-audio-conform/SKILL.md",
+      "computedHash": "75c142b184e4f4931aef7e3865bafa4df7da73c56956e5408532b246c4713bac"
+    },
+    "editorial-review": {
+      "source": "./local",
+      "sourceType": "local",
+      "skillPath": ".agents/skills/editorial-review/SKILL.md",
+      "computedHash": "c762dac1854ffe01d63043c59df88a24a620743bcb5978fd24c7b5121a94a79f"
+    },
+    "ffmpeg": {
+      "source": "digitalsamba/claude-code-video-toolkit",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/ffmpeg/SKILL.md",
+      "computedHash": "8d5161a994a722d3da88e1183d73bcc2b024291f2773c7e9036b602da2ad579e"
+    },
+    "html-graphic-render": {
+      "source": "./local",
+      "sourceType": "local",
+      "skillPath": ".agents/skills/html-graphic-render/SKILL.md",
+      "computedHash": "e173c6a4fa705fb8207d20d6d847b1424513660cbed04dc167ccd15d5eb544bc"
+    },
+    "hyperframes": {
+      "source": "heygen-com/hyperframes",
+      "sourceType": "github",
+      "skillPath": "skills/hyperframes/SKILL.md",
+      "computedHash": "a277e9e46b3b5b8619639a353a4af3f46f8ae4f2e622ba802d5af730d135f410"
+    },
+    "hyperframes-animation": {
+      "source": "heygen-com/hyperframes",
+      "sourceType": "github",
+      "skillPath": "skills/hyperframes-animation/SKILL.md",
+      "computedHash": "b35f1f8eff68e9ff480a5d5d343a1bf5a40ebb7d0d9be20b0b980cfdb36047f3"
+    },
+    "hyperframes-audio": {
+      "source": "heygen-com/hyperframes",
+      "sourceType": "github",
+      "skillPath": "skills/hyperframes-audio/SKILL.md",
+      "computedHash": "03007db5f0ea61f093c401f681e30d686c4a490f7462c6fd34949722e881b278"
+    },
+    "hyperframes-cli": {
+      "source": "heygen-com/hyperframes",
+      "sourceType": "github",
+      "skillPath": "skills/hyperframes-cli/SKILL.md",
+      "computedHash": "f722ee03ba20a3a8c6d2ba200729230e0245827a3178a02ef56e8b4b92c92a4e"
+    },
+    "hyperframes-core": {
+      "source": "heygen-com/hyperframes",
+      "sourceType": "github",
+      "skillPath": "skills/hyperframes-core/SKILL.md",
+      "computedHash": "18ac7784765cc29af5a4d88f2a63a15deaf5395985009af188b5e3718edcfe3d"
+    },
+    "hyperframes-creative": {
+      "source": "heygen-com/hyperframes",
+      "sourceType": "github",
+      "skillPath": "skills/hyperframes-creative/SKILL.md",
+      "computedHash": "9da7b7ac84c8d884b54125887ecca1a645a38337013082b96af2fdc0259c945a"
+    },
+    "hyperframes-keyframes": {
+      "source": "heygen-com/hyperframes",
+      "sourceType": "github",
+      "skillPath": "skills/hyperframes-keyframes/SKILL.md",
+      "computedHash": "d6484e8367ed522f2a89af9ec30ae3cd86ae243b5a23c5ab00a7a682e3d1a791"
+    },
+    "hyperframes-registry": {
+      "source": "heygen-com/hyperframes",
+      "sourceType": "github",
+      "skillPath": "skills/hyperframes-registry/SKILL.md",
+      "computedHash": "f1925b202cabd125b509658b11db593b55340b1926ecb056fc31aa4233a2b4f6"
+    },
+    "hyperframes-studio": {
+      "source": "heygen-com/hyperframes",
+      "sourceType": "github",
+      "skillPath": "skills/hyperframes-studio/SKILL.md",
+      "computedHash": "7449da3952155e40e7d76fc29d4415b4030ab6f7f3ff9c3b94fa1b159cad46c4"
+    },
+    "live-avatar-dialogue": {
+      "source": "./local",
+      "sourceType": "local",
+      "skillPath": ".agents/skills/live-avatar-dialogue/SKILL.md",
+      "computedHash": "905ee812743a9c2f8796011f88efec6d3436cbef28d3b6f0aaadb524692870af"
+    },
+    "omnihuman-prompt": {
+      "source": "./local",
+      "sourceType": "local",
+      "skillPath": ".agents/skills/omnihuman-prompt/SKILL.md",
+      "computedHash": "4e0cee636ffa2519d6a37a39e9603123731d0fb29242621733ddc240fc63549f"
+    },
+    "prompt-review": {
+      "source": "./local",
+      "sourceType": "local",
+      "skillPath": ".agents/skills/prompt-review/SKILL.md",
+      "computedHash": "a65c02cdf2eddf262f0241c8bba5e386a32aaa861dd2e87e32514bc4e216822b"
+    },
+    "seed-audio-prompt": {
+      "source": "./local",
+      "sourceType": "local",
+      "skillPath": ".agents/skills/seed-audio-prompt/SKILL.md",
+      "computedHash": "568f53c731aabcb57dd558ac3a83846e72a41387efa42530f34d06406c889ab8"
+    },
+    "seedream-avatar-portrait": {
+      "source": "./local",
+      "sourceType": "local",
+      "skillPath": ".agents/skills/seedream-avatar-portrait/SKILL.md",
+      "computedHash": "8e73eb6b4ad7e354cdcea948e5efb9473d21ceaaff1ae939eab6bee9ecf33135"
+    },
+    "seedream-prompt": {
+      "source": "./local",
+      "sourceType": "local",
+      "skillPath": ".agents/skills/seedream-prompt/SKILL.md",
+      "computedHash": "93ef5cfd066be26a3585f07d4bbacc084efd208ef79f214ef897870257af8100"
+    },
+    "sound-post": {
+      "source": "./local",
+      "sourceType": "local",
+      "skillPath": ".agents/skills/sound-post/SKILL.md",
+      "computedHash": "d2330f0125ea656d3d942273165e298bbf77fb80db33f58f1527e4d0614641e8"
+    },
+    "subtitle-sidecars": {
+      "source": "./local",
+      "sourceType": "local",
+      "skillPath": ".agents/skills/subtitle-sidecars/SKILL.md",
+      "computedHash": "57c2bd8ac9a2ff114f4387bb4c6aea33439a47ed12c9b7a0a78d1dfa94e89b0b"
+    }
+  }
+}

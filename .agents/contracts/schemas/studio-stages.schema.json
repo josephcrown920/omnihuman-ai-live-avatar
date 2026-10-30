@@ -1,0 +1,253 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Studio production stages",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "current_stage",
+    "stages"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "enum": [1, 2]
+    },
+    "context": {
+      "type": "object", "additionalProperties": false,
+      "required": ["context_version", "kind", "unit_id", "effective_sha256"],
+      "properties": {
+        "context_version": {"enum": [1, 2]},
+        "kind": {"const": "unit"},
+        "unit_id": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
+        "effective_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "scene_ids": {
+      "type": "array", "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^scene-[0-9]{2,}$"}
+    },
+    "current_stage": {
+      "enum": [
+        "brief-development",
+        "scene-breakdown",
+        "canon-elements",
+        "storyboard-visual-plan",
+        "audio-preparation",
+        "shot-generation",
+        "assembly-review",
+        "delivery"
+      ]
+    },
+    "stages": {
+      "type": "array",
+      "minItems": 8,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "review",
+              "complete",
+              "skipped"
+            ]
+          },
+          "completed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "evidence": {
+            "type": "object",
+            "required": [
+              "status_ok",
+              "check_ran",
+              "check_ok",
+              "provenance_sha256",
+              "index_sha256"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "status_ok": {
+                "type": "boolean"
+              },
+              "check_ran": {
+                "type": "boolean"
+              },
+              "check_ok": {
+                "type": "boolean"
+              },
+              "provenance_sha256": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "index_sha256": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "render_record": {
+                "type": "string"
+              },
+              "primary_deliverable_id": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$(?![\\s\\S])"
+              },
+              "delivery_binding": {
+                "$ref": "#/$defs/delivery_history"
+              },
+              "delivery_lock": {
+                "$ref": "#/$defs/delivery_history"
+              }
+            },
+            "dependentRequired": {
+              "primary_deliverable_id": ["delivery_binding", "delivery_lock", "render_record"],
+              "delivery_binding": ["primary_deliverable_id"],
+              "delivery_lock": ["primary_deliverable_id"]
+            }
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "locks": {
+            "type": "object",
+            "propertyNames": {
+              "enum": [
+                "picture",
+                "audio",
+                "final_master"
+              ]
+            },
+            "additionalProperties": {
+              "type": "object",
+              "required": [
+                "decision_id",
+                "decision_sha256",
+                "result",
+                "artifact_path",
+                "artifact_sha256",
+                "review_path",
+                "review_sha256",
+                "actor",
+                "reason"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "decision_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "decision_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "result": {
+                  "const": "approved"
+                },
+                "artifact_path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "artifact_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "review_path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "review_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "actor": {
+                  "enum": [
+                    "agent",
+                    "user"
+                  ]
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "complete"
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "required": [
+                "completed_at",
+                "evidence"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "skipped"
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "required": [
+                "completed_at",
+                "reason"
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "delivery_history": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256", "version"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$(?![\\s\\S])"},
+        "version": {"type": "integer", "minimum": 1}
+      }
+    }
+  },
+  "allOf": [{
+    "if": {"properties": {"schema_version": {"const": 2}}},
+    "then": {
+      "required": ["context", "scene_ids"],
+      "properties": {"context": {"properties": {"kind": {"const": "unit"}}}}
+    },
+    "else": {"not": {"anyOf": [{"required": ["context"]}, {"required": ["scene_ids"]}]}}
+  }]
+}
